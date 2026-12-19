@@ -45,6 +45,7 @@ def load_vcf(vcf_path):
         Dictionary containing sample IDs, genotype calls, variant metadata,
         and parsed annotation values.
     """
+    vcf_path = str(vcf_path)
     headers = allel.read_vcf_headers(vcf_path)
     fields = [
         "samples",
