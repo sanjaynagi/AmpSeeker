@@ -6,6 +6,35 @@ import warnings
 warnings.filterwarnings('ignore')
 
 
+def _genotype_array_to_gt(geno):
+    """Convert an ``allel.GenotypeArray`` to VCF-style genotype strings.
+
+    Avoids ``allel.GenotypeArray.to_gt()``, which relies on ``np.chararray``
+    (removed in NumPy 2.4).
+    """
+    values = np.asarray(geno.values)
+    if values.size == 0:
+        return np.empty(values.shape[:-1], dtype=str)
+
+    max_allele = int(values.max())
+    nchar = max(1, int(np.floor(np.log10(max_allele))) + 1) if max_allele > 0 else 1
+
+    a = values.astype(f"U{nchar}")
+    a[values < 0] = "."
+    if geno.mask is not None:
+        a[geno.mask] = "."
+
+    if geno.is_phased is None:
+        sep = "/"
+    else:
+        sep = np.where(geno.is_phased, "|", "/")
+
+    gt = a[..., 0]
+    for i in range(1, values.shape[-1]):
+        gt = np.char.add(np.char.add(gt, sep), a[..., i])
+    return gt
+
+
 def _is_missing_genotype(genotype):
     """Return True if a VCF genotype string represents a missing call.
 
@@ -180,7 +209,7 @@ def vcf_to_df(vcf_path, seg=True):
     ### make pd dataframe version of vcf
     vcf_df = pd.DataFrame({'CHROM': contig, 'POS': pos, 'FILTER_PASS': filter_pass, 'REF': ref, 'ALT': alt, 'ANN': ann})
     # make pd dataframe version of genotypes
-    geno_df = pd.DataFrame(geno.to_gt().astype(str), columns=core["samples"])
+    geno_df = pd.DataFrame(_genotype_array_to_gt(geno), columns=core["samples"])
     vcf = pd.concat([vcf_df, geno_df], axis=1)
     return vcf
 

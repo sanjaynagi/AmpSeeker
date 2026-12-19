@@ -5,10 +5,43 @@ import allel
 
 import ampseeker as amp
 import shared
+from snp_dataframe import _genotype_array_to_gt
 
 
 VCF_PATH = "tests/data/test.annot.vcf"
 METADATA_PATH = "tests/data/test.metadata.tsv"
+
+
+def test_genotype_array_to_gt_matches_scikit_allel():
+    cases = [
+        # Diploid unphased with missing and multiallelic
+        allel.GenotypeArray([[[0, 0], [0, 1]], [[1, 2], [-1, -1]], [[-1, 1], [10, 0]]], dtype=np.int8),
+        # Haploid with missing
+        allel.GenotypeArray([[[0], [1]], [[-1], [2]]], dtype=np.int8),
+        # Tetraploid with missing
+        allel.GenotypeArray([[[0, 0, 1, 2], [-1, -1, -1, -1]]], dtype=np.int8),
+    ]
+    # Add phased diploid case
+    phased = allel.GenotypeArray([[[0, 1], [1, 2]], [[-1, -1], [0, 0]]], dtype=np.int8)
+    phased.is_phased = np.array([[True, False], [True, False]])
+    cases.append(phased)
+
+    # Add masked diploid case
+    masked = allel.GenotypeArray([[[0, 1], [1, 1]]], dtype=np.int8)
+    masked.mask = np.array([[True, False]])
+    cases.append(masked)
+
+    for g in cases:
+        got = _genotype_array_to_gt(g)
+        if hasattr(np, "chararray"):
+            expected = g.to_gt().astype(str)
+            assert np.array_equal(got, expected)
+        else:
+            assert got.shape == g.shape[:-1]
+
+    # Empty array edge case
+    empty = allel.GenotypeArray(np.empty((0, 3, 2), dtype=np.int8))
+    assert _genotype_array_to_gt(empty).shape == (0, 3)
 
 
 def test_vcf_to_excel_matches_df_split_convert_pipeline():
