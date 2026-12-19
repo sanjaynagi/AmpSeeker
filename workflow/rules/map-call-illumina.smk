@@ -47,6 +47,7 @@ rule bwa_align:
         sa=config["reference-fasta"] + ".sa",
     output:
         bam="results/alignments/{sample}.bam",
+        bai="results/alignments/{sample}.bam.bai",
     log:
         align="logs/bwa_align/{sample}.log",
         sort="logs/sort/{sample}.log",
@@ -60,7 +61,7 @@ rule bwa_align:
     shell:
         """
         bwa mem -t {threads} -R {params.tag} {input.ref} {input.reads} 2> {log.align} |
-        samtools sort -@{threads} -o {output} 2> {log.sort}
+        samtools sort -@{threads} --write-index -o {output.bam}##idx##{output.bai} 2> {log.sort}
         """
 
 
@@ -95,7 +96,8 @@ rule mpileup_call_targets:
         reference=config["reference-fasta"],
         ploidy_file="results/config/bcftools_ploidy.txt",
     output:
-        calls="results/vcfs/targets/{sample}.calls.vcf",
+        calls="results/vcfs/targets/{sample}.calls.vcf.gz",
+        tbi="results/vcfs/targets/{sample}.calls.vcf.gz.tbi",
     log:
         mpileup="logs/mpileup/targets/{sample}.log",
         call="logs/bcftools_call/targets/{sample}.log",
@@ -107,8 +109,9 @@ rule mpileup_call_targets:
         depth=2000,
     shell:
         """
-        bcftools mpileup -Ov -f {params.ref} -R {params.regions} -a AD --max-depth {params.depth} {input.bam} 2> {log.mpileup} |
-        bcftools call -f GQ,GP -m --ploidy-file {input.ploidy_file} -Ov 2> {log.call} | bcftools sort -Ov -o {output.calls} 2> {log.call}
+        bcftools mpileup -Ou -f {params.ref} -R {params.regions} -a AD --max-depth {params.depth} {input.bam} 2> {log.mpileup} |
+        bcftools call -f GQ,GP -m --ploidy-file {input.ploidy_file} -Oz -o {output.calls} 2> {log.call}
+        bcftools index -t {output.calls} 2>> {log.call}
         """
 
 
@@ -122,7 +125,8 @@ rule mpileup_call_amplicons:
         reference=config["reference-fasta"],
         ploidy_file="results/config/bcftools_ploidy.txt",
     output:
-        calls="results/vcfs/amplicons/{sample}.calls.vcf",
+        calls="results/vcfs/amplicons/{sample}.calls.vcf.gz",
+        tbi="results/vcfs/amplicons/{sample}.calls.vcf.gz.tbi",
     log:
         mpileup="logs/mpileup/amplicons/{sample}.log",
         call="logs/bcftools_call/amplicons/{sample}.log",
@@ -133,7 +137,8 @@ rule mpileup_call_amplicons:
         depth=2000,
     shell:
         """
-        bcftools mpileup -Ov -I -f {params.ref} -a AD --max-depth {params.depth} {input.bam} 2> {log.mpileup} |
-        bcftools call -m --ploidy-file {input.ploidy_file} -Ov 2> {log.call} | bcftools sort -Ov -o {output.calls} 2> {log.call}
+        bcftools mpileup -Ou -I -f {params.ref} -a AD --max-depth {params.depth} {input.bam} 2> {log.mpileup} |
+        bcftools call -m --ploidy-file {input.ploidy_file} -Oz -o {output.calls} 2> {log.call}
+        bcftools index -t {output.calls} 2>> {log.call}
         """
 
