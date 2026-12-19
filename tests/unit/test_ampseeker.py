@@ -137,6 +137,22 @@ def test_load_vcf_core_mode_returns_raw_arrays():
     assert int(np.sum(core["is_snp"])) == EXPECTED["core_is_snp_true"]
 
 
+def test_load_vcf_handles_missing_indel_header(tmp_path):
+    vcf_path = tmp_path / "no_indel.vcf"
+    vcf_path.write_text(
+        "##fileformat=VCFv4.2\n"
+        "##contig=<ID=c1,length=100>\n"
+        "##FILTER=<ID=PASS,Description=\"pass\">\n"
+        "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"gt\">\n"
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\ts1\n"
+        "c1\t10\t.\tA\tG\t30\tPASS\tDP=5\tGT\t0/1\n"
+    )
+    core = amp.load_vcf(vcf_path)
+    assert core["indel"] is None
+    assert bool(core["is_snp"][0]) is True
+    assert core["ann"].tolist() == [None]
+
+
 def test_vcf_to_df_contains_core_columns():
     df = amp.vcf_to_df(VCF_PATH, seg=False)
     df_seg = amp.vcf_to_df(VCF_PATH, seg=True)

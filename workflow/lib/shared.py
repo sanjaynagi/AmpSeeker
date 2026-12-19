@@ -45,7 +45,21 @@ def load_vcf(vcf_path):
         Dictionary containing sample IDs, genotype calls, variant metadata,
         and parsed annotation values.
     """
-    vcf = allel.read_vcf(vcf_path, fields="*")
+    headers = allel.read_vcf_headers(vcf_path)
+    fields = [
+        "samples",
+        "calldata/GT",
+        "variants/POS",
+        "variants/CHROM",
+        "variants/FILTER_PASS",
+        "variants/REF",
+        "variants/ALT",
+        "variants/is_snp",
+    ]
+    if "INDEL" in headers.infos:
+        fields.append("variants/INDEL")
+
+    vcf = allel.read_vcf(vcf_path, fields=fields)
     return {
         "samples": vcf["samples"],
         "geno": allel.GenotypeArray(vcf["calldata/GT"]),
@@ -175,14 +189,13 @@ def read_ann_field(vcf_file):
         for line in f:
             if line.startswith('#'):
                 continue  # Skip header lines
-            fields = line.strip().split('\t')
-            info_field = fields[7]
-            info_pairs = info_field.split(';')
+            info_field = line.split('\t', 8)[7]
             ann_value = None
-            for pair in info_pairs:
-                if pair.startswith('ANN='):
-                    ann_value = pair.split('=')[1]
-                    break
+            if 'ANN=' in info_field:
+                for pair in info_field.split(';'):
+                    if pair.startswith('ANN='):
+                        ann_value = pair[4:].rstrip('\r\n')
+                        break
             anns.append(ann_value)
 
     return np.array(anns)
