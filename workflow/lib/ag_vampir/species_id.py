@@ -22,28 +22,19 @@ def aims_n_alt(gt, aim_alts, data_alts):
     numpy.ndarray
         Integer array of alternate-allele counts, with `-1` for missing calls.
     """
-    n_sites = gt.shape[0]
-    n_samples = gt.shape[1]
-    # create empty array
-    aim_n_alt = np.empty((n_sites, n_samples), dtype=np.int8)
+    gt_arr = np.asarray(gt)
+    data_alts_arr = np.asarray(data_alts)
+    aim_alts_arr = np.asarray(aim_alts)[:, None]
 
-    # for every site
-    for i in range(n_sites):
-        # find the index of the correct tag snp allele
-        tagsnp_index = np.where(aim_alts[i] == data_alts[i])[0]
-        for j in range(n_samples):
-            if tagsnp_index.shape[0] == 0:
-                aim_n_alt[i, j] = 0
-                continue
+    matches = data_alts_arr == aim_alts_arr
+    has_match = matches.any(axis=1)
+    tagsnp_idx = matches.argmax(axis=1)
 
-            n_tag_alleles = np.sum(gt[i, j] == tagsnp_index[0])
-            n_missing = np.sum(gt[i, j] == -1)
-            if n_missing != 0:
-                aim_n_alt[i,j] = -1
-            else:
-                aim_n_alt[i, j] = n_tag_alleles
+    has_missing = (gt_arr == -1).any(axis=2)
+    tag_counts = (gt_arr == tagsnp_idx[:, None, None]).sum(axis=2)
 
-    return aim_n_alt
+    aim_n_alt = np.where(has_match[:, None], np.where(has_missing, -1, tag_counts), 0)
+    return aim_n_alt.astype(np.int8)
 
 def pca_all_samples(gn_wgs, gn_amp, df_wgs_samples, df_amp_samples, n_components=6, cohort_cols='sample_id'):
     """Run PCA on combined WGS and amplicon samples.
@@ -169,18 +160,15 @@ def assign_taxa(pca_df, method='knn', n_neighbors=5, probability_threshold=0.8, 
     assignment_df = amp_samples[['sample_id']].copy()
     
     # Apply probability threshold for assignment
-    assignment_df['predicted_taxon'] = ['unassigned'] * len(amp_samples)
-    assignment_df['probability'] = 0.0
+    confident = max_probs >= probability_threshold
+    assignment_df['predicted_taxon'] = np.where(confident, predictions, 'unassigned')
+    assignment_df['probability'] = np.where(confident, max_probs, 0.0)
     assignment_df['classifier'] = method.lower()
-    
-    for i, (pred, prob) in enumerate(zip(predictions, max_probs)):
-        if prob >= probability_threshold:
-            assignment_df.loc[assignment_df.index[i], 'predicted_taxon'] = pred
-            assignment_df.loc[assignment_df.index[i], 'probability'] = prob
-        else:
-            # For low confidence assignments, still store the prediction but mark as unassigned
-            assignment_df.loc[assignment_df.index[i], 'low_confidence_prediction'] = pred
-            assignment_df.loc[assignment_df.index[i], 'low_confidence_probability'] = prob
+
+    if not confident.all():
+        low_mask = ~confident
+        assignment_df.loc[low_mask, 'low_confidence_prediction'] = predictions[low_mask]
+        assignment_df.loc[low_mask, 'low_confidence_probability'] = max_probs[low_mask]
     
     # Count assignments
     assigned_count = sum(assignment_df['predicted_taxon'] != 'unassigned')
@@ -222,15 +210,16 @@ def plot_pca_3d_with_assignments(pca_df, assignment_df, title="PCA with Taxon As
     # Create a copy of the PCA DataFrame for visualization
     plot_df = pca_df.copy()
     
-    # Update amplicon samples with assigned taxa
-    for i, row in assignment_df.iterrows():
-        sample_id = row['sample_id']
-        if row['predicted_taxon'] != 'unassigned':
-            # Update the taxon for this sample
-            plot_df.loc[plot_df['sample_id'] == sample_id, 'display_taxon'] = row['predicted_taxon'] + " (predicted)"
-        else:
-            # Mark as unassigned
-            plot_df.loc[plot_df['sample_id'] == sample_id, 'display_taxon'] = 'unassigned'
+    # Index assignment table once for O(1) lookups instead of repeated scans
+    assign_by_id = assignment_df.drop_duplicates('sample_id', keep='first').set_index('sample_id')
+    is_amp = plot_df['sample_type'] == 'amplicon'
+    mapped_pred = plot_df.loc[is_amp, 'sample_id'].map(assign_by_id['predicted_taxon'])
+    display_amp = np.where(
+        mapped_pred.isna(),
+        np.nan,
+        np.where(mapped_pred == 'unassigned', 'unassigned', mapped_pred.astype(str) + " (predicted)"),
+    )
+    plot_df.loc[is_amp, 'display_taxon'] = display_amp
     
     # For WGS samples, use the known taxon but add a "reference" label
     plot_df.loc[plot_df['sample_type'] == 'WGS', 'display_taxon'] = plot_df.loc[plot_df['sample_type'] == 'WGS', 'taxon'] + " (VObs reference)"
@@ -269,10 +258,7 @@ def plot_pca_3d_with_assignments(pca_df, assignment_df, title="PCA with Taxon As
             continue
         
         # For assigned samples, display probability
-        probs = []
-        for sid in subset['sample_id']:
-            prob = assignment_df.loc[assignment_df['sample_id'] == sid, 'probability'].values[0]
-            probs.append(f"{prob:.2f}")
+        probs = [f"{p:.2f}" for p in assign_by_id['probability'].reindex(subset['sample_id']).to_numpy()]
         
         fig.add_trace(go.Scatter3d(
             x=subset['PC1'],
@@ -294,13 +280,17 @@ def plot_pca_3d_with_assignments(pca_df, assignment_df, title="PCA with Taxon As
     unassigned = amp_samples[amp_samples['display_taxon'] == 'unassigned']
     if len(unassigned) > 0:
         # For unassigned, show low confidence prediction if available
-        hover_data = []
-        for sid in unassigned['sample_id']:
-            row = assignment_df.loc[assignment_df['sample_id'] == sid].iloc[0]
-            if 'low_confidence_prediction' in row and not pd.isna(row['low_confidence_prediction']):
-                hover_data.append(f"{row['low_confidence_prediction']} ({row['low_confidence_probability']:.2f})")
-            else:
-                hover_data.append("No prediction")
+        if 'low_confidence_prediction' in assign_by_id.columns:
+            low_rows = assign_by_id[['low_confidence_prediction', 'low_confidence_probability']].reindex(unassigned['sample_id'])
+            hover_data = [
+                f"{pred} ({prob:.2f})" if pd.notna(pred) else "No prediction"
+                for pred, prob in zip(
+                    low_rows['low_confidence_prediction'].tolist(),
+                    low_rows['low_confidence_probability'].tolist(),
+                )
+            ]
+        else:
+            hover_data = ["No prediction"] * len(unassigned)
         
         fig.add_trace(go.Scatter3d(
             x=unassigned['PC1'],
@@ -350,20 +340,9 @@ def _melt_gt_counts(gt_counts):
         alternate-allele counts and `NaN` for invalid genotypes.
     """
     n_snps, n_samples, n_alleles = gt_counts.shape
-    # Use a float array to allow NaN values
-    melted_counts = np.full((n_snps * (n_alleles - 1), n_samples), np.nan, dtype=np.float64)
-
-    for i in range(n_snps):
-        for j in range(n_samples):
-            for k in range(n_alleles - 1):
-                # Check if the genotype count is valid (== 2)
-                if gt_counts[i][j].sum() == 2:
-                    melted_counts[(i * (n_alleles - 1)) + k][j] = gt_counts[i][j][k + 1]
-                else:
-                    # Assign NaN for missing or invalid data
-                    melted_counts[(i * (n_alleles - 1)) + k][j] = np.nan
-
-    return melted_counts
+    valid = gt_counts.sum(axis=2) == 2
+    melted = np.where(valid[:, :, None], gt_counts[:, :, 1:], np.nan).astype(np.float64, copy=False)
+    return melted.transpose(0, 2, 1).reshape(n_snps * (n_alleles - 1), n_samples)
 
 def get_consensus_taxon(row):
     """Return the majority taxon call across multiple assignment methods.

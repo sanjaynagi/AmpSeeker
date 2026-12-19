@@ -274,22 +274,26 @@ def multiallelic_diplotype_pdist(X, metric):
     n_pairs = (n_samples * (n_samples - 1)) // 2
     out = np.zeros(n_pairs, dtype=np.float32)
 
-    # Loop over samples, treating each sample in turn as the first member of
-    # a pairwise comparison.
-    for i in range(n_samples):
+    # Parallelize over balanced row pairs (i, n_samples - 2 - i) so the parallel
+    # region is entered once with uniform work per iteration and contiguous writes.
+    n_rows = n_samples - 1
+    if n_rows <= 0:
+        return out
+
+    n_half = (n_rows + 1) // 2
+    for p in numba.prange(n_half):
+        i = p
         x = X[i, :, :]
+        base = i * n_samples - (i * (i + 1)) // 2
+        for j in range(i + 1, n_samples):
+            out[base + (j - i - 1)] = metric(x, X[j, :, :])
 
-        # Compare the current sample against all later samples, which become
-        # the second member of each pairwise comparison.
-        for j in numba.prange(i + 1, n_samples):
-            y = X[j, :, :]
-
-            # Compute distance for the current pair.
-            d = metric(x, y)
-
-            # Store result for the current pair.
-            k = square_to_condensed(i, j, n_samples)
-            out[k] = d
+        i2 = n_rows - 1 - p
+        if i2 > i:
+            x2 = X[i2, :, :]
+            base2 = i2 * n_samples - (i2 * (i2 + 1)) // 2
+            for j in range(i2 + 1, n_samples):
+                out[base2 + (j - i2 - 1)] = metric(x2, X[j, :, :])
 
     return out
 

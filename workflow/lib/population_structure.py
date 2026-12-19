@@ -88,38 +88,52 @@ def compute_njt_inputs(geno, metadata, cohort_col):
     ac = allel.GenotypeArray(gn_seg).to_allele_counts(max_allele=3)
     x = np.ascontiguousarray(np.swapaxes(ac.values, 0, 1))
 
-    dists = shared.multiallelic_diplotype_pdist(x, metric=shared.multiallelic_diplotype_mean_cityblock)
-    dists = squareform(dists)
+    condensed = shared.multiallelic_diplotype_pdist(x, metric=shared.multiallelic_diplotype_mean_cityblock)
+    dist_sq = squareform(condensed)
     df_samples = metadata.set_index('sample_id')
-    df = df_samples[[cohort_col]]
+    sample_ids = df_samples.index.to_numpy()
+    n_samples = len(sample_ids)
 
-    df_dist_matrix = pd.DataFrame(dists, index=df_samples.index.to_list(), columns=df_samples.index.to_list())
-    df_dists = df_dist_matrix.stack().reset_index().set_axis('sample_id_x sample_id_y distance'.split(), axis=1)
-    df_dists = df_dists.merge(df, left_on='sample_id_x', right_index=True).merge(
-        df, left_on='sample_id_y', right_index=True, suffixes=('_x', '_y')
-    )
-    df_dists = df_dists[df_dists['sample_id_x'] != df_dists['sample_id_y']]
-    df_dists = df_dists.assign(
-        dedup=np.array([''.join(sorted([a, b])) for a, b in zip(df_dists.sample_id_x, df_dists.sample_id_y)]).astype(str)
-    )
-    df_dists = df_dists.sort_values('sample_id_x').drop_duplicates('dedup').drop('dedup', axis=1)
-    df_dists[cohort_col] = df_dists[f'{cohort_col}_x'] + ' | ' + df_dists[f'{cohort_col}_y']
-    df_dists = df_dists.drop([f'{cohort_col}_x', f'{cohort_col}_y'], axis=1)
-    df_grp_dists = df_dists.groupby(cohort_col).agg({'distance': 'mean'}).sort_values('distance').rename(
-        columns={'distance': 'mean_distance'}
-    ).reset_index()
-    df_dists = df_dists.merge(df_grp_dists, on=cohort_col).assign(
-        normalised_dist=lambda x: x.distance - x.mean_distance
-    ).sort_values('normalised_dist')
+    # Identify outlier samples directly from the condensed upper-triangle vector,
+    # avoiding an O(N^2) stacked pandas DataFrame and string-based deduplication.
+    iu, ju = np.triu_indices(n_samples, k=1)
+    codes, uniques = pd.factorize(df_samples[cohort_col], sort=False)
+    n_cohs = len(uniques)
+    ci = codes[iu]
+    cj = codes[ju]
+    valid_coh = (ci >= 0) & (cj >= 0)
 
-    far_samples = df_dists.sort_values('normalised_dist', ascending=False)[: int(df_dists.shape[0] * 0.005)][
-        ['sample_id_x', 'sample_id_y']
-    ].values.flatten()
-    far_samples, far_counts = np.unique(far_samples, return_counts=True)
-    exclude_outliers = far_samples[far_counts > int(df_samples.shape[0] * 0.1)]
+    exclude_outliers = np.array([], dtype=sample_ids.dtype)
+    if np.any(valid_coh):
+        # Canonicalize unordered cohort pairs so grouping does not depend on
+        # alphabetical sample_id ordering.
+        c_lo = np.minimum(ci[valid_coh], cj[valid_coh]).astype(np.int64)
+        c_hi = np.maximum(ci[valid_coh], cj[valid_coh]).astype(np.int64)
+        pair_key = c_lo * np.int64(n_cohs) + c_hi
+        _, inv = np.unique(pair_key, return_inverse=True)
+        n_grps = int(inv.max()) + 1
 
-    dists = df_dist_matrix.drop(exclude_outliers, axis=0).drop(exclude_outliers, axis=1).values
-    leaf_data = df_samples.query('sample_id not in @exclude_outliers').reset_index()
+        d_valid = condensed[valid_coh].astype(np.float64)
+        finite = ~np.isnan(d_valid)
+        grp_sum = np.bincount(inv[finite], weights=d_valid[finite], minlength=n_grps)
+        grp_cnt = np.bincount(inv[finite], minlength=n_grps)
+        with np.errstate(invalid='ignore', divide='ignore'):
+            grp_mean = grp_sum / grp_cnt
+        normalised_dist = d_valid - grp_mean[inv]
+
+        n_top = int(len(normalised_dist) * 0.005)
+        if n_top > 0:
+            sort_keys = np.where(np.isnan(normalised_dist), -np.inf, normalised_dist)
+            top_idx = np.argsort(-sort_keys, kind='mergesort')[:n_top]
+            iu_top = iu[valid_coh][top_idx]
+            ju_top = ju[valid_coh][top_idx]
+            far_samples = np.concatenate([sample_ids[iu_top], sample_ids[ju_top]])
+            far_samples, far_counts = np.unique(far_samples, return_counts=True)
+            exclude_outliers = far_samples[far_counts > int(n_samples * 0.1)]
+
+    keep_mask = ~df_samples.index.isin(exclude_outliers)
+    dists = dist_sq[np.ix_(keep_mask, keep_mask)]
+    leaf_data = df_samples.loc[keep_mask].reset_index()
 
     nan_mask = np.isnan(dists).sum(axis=0) > 0
     dists = dists[~nan_mask][:, ~nan_mask]

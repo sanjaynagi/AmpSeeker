@@ -351,37 +351,35 @@ def _kdr_gen_cleanup(kdr_origin_str):
     str
         Comma-separated pair of simplified haplotype calls.
     """
-    if re.search('Fail', kdr_origin_str):
-        return('?,?')
-    if re.search('wt', kdr_origin_str):
-        return('wt,wt')
-    kdr_type = re.findall('.*(?=:)', kdr_origin_str)[0]
+    if 'Fail' in kdr_origin_str:
+        return '?,?'
+    if 'wt' in kdr_origin_str:
+        return 'wt,wt'
+    kdr_type = kdr_origin_str.rsplit(':', 1)[0]
     outcomes = kdr_origin_str.split(',')
-    origins = np.unique(outcomes[1:])
-    established_origins = [o for o in origins if not re.search(r'\?', o)]
-    # Remove "_het" and "_hom" text
-    established_origins = [re.sub('_het', '', o) for o in established_origins]
-    # Now double up each _hom entry. this is cludgy, but coudn't find a more elegant way
+    origins = sorted(set(outcomes[1:]))
+    established_origins = [o.replace('_het', '') for o in origins if '?' not in o]
+    # Now double up each _hom entry.
     for i in range(len(established_origins)):
         o = established_origins[i]
-        if re.search('_hom', o):
-            o = re.sub('_hom', '', o)
+        if '_hom' in o:
+            o = o.replace('_hom', '')
             established_origins[i] = o
             established_origins.append(o)
-    if re.search('hom', outcomes[0]):
+    if 'hom' in outcomes[0]:
         if len(established_origins) == 1:
-            return(f'{kdr_type},{established_origins[0]}')
+            return f'{kdr_type},{established_origins[0]}'
         elif len(established_origins) == 2:
-            return(','.join(established_origins))
+            return ','.join(established_origins)
         else:
-            return(f'{kdr_type},{kdr_type}')
-    if re.search('het', outcomes[0]):
+            return f'{kdr_type},{kdr_type}'
+    if 'het' in outcomes[0]:
         if len(established_origins) == 1:
-            return(f'wt,{established_origins[0]}')
+            return f'wt,{established_origins[0]}'
         else:
-            return(f'wt,{kdr_type}')
+            return f'wt,{kdr_type}'
     else:
-        return('?,?')
+        return '?,?'
 
 def kdr_origin(genotypes, alternate_S4S5 = False, clean = True, include_402 = None):
     """Assemble kdr origin calls for one sample into a dataframe.

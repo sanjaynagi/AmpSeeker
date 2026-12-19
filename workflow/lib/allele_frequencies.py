@@ -41,23 +41,22 @@ def vcf_to_snp_dataframe(vcf_path, metadata, platform, filter_missing=None):
     snp_df = snp_df.explode('alt').reset_index().rename(columns={'index':'variant_index'})
     snp_df = snp_df.assign(alt_index=snp_df.groupby(['contig','pos']).cumcount() + 1) 
     snp_df = snp_df.assign(label=lambda x: x.pos.astype(str) + " | " +  x.alt.fillna('NA'))
-    snp_df.head(2)
 
     # split and find correct annotation 
-    df = snp_df.assign(ann=lambda x: x.ann.str.split(","))
     anns = []
-    for i, row in df.iterrows():
-        alt = row['alt']
-        row_ann = row["ann"]
-        if not isinstance(row_ann, list):
-            ann = ""
+    for alt_val, raw_ann in zip(snp_df['alt'].tolist(), snp_df['ann'].tolist()):
+        if not isinstance(raw_ann, str):
+            anns.append("")
         else:
+            row_ann = raw_ann.split(",")
             # keep only RD Vgsc annotations
-            if 'AGAP004707' in ','.join(row_ann):
+            if 'AGAP004707' in raw_ann:
                 row_ann = [a for a in row_ann if "AGAP004707-RD" in a]
 
-            ann = ",".join([a for a in row_ann if isinstance(a, str) and isinstance(alt, str) and a.startswith(alt)])
-        anns.append(ann)
+            if isinstance(alt_val, str):
+                anns.append(",".join([a for a in row_ann if a.startswith(alt_val)]))
+            else:
+                anns.append("")
 
     snp_df = snp_df.assign(ann=anns)
     
@@ -100,18 +99,19 @@ def calculate_frequencies_cohort(snp_df, metadata, geno, cohort_col, af_filter, 
     
     # get allele counts for each population
     ac = geno.count_alleles_subpops(coh_dict, max_allele=3)
-    
-    for coh in cohs:
-        total_counts = []
-        alt_counts = []
-        for i, row in df.iterrows():
-            var_idx = row['variant_index']
-            alt_idx = row['alt_index']
-            total_counts.append(ac[coh][var_idx,:].sum())
-            alt_counts.append(ac[coh][var_idx, alt_idx])
 
-        df.loc[:, f'count_{coh}'] = np.array(alt_counts)
-        df.loc[:, f'frq_{coh}'] = np.round(np.array(alt_counts)/np.array(total_counts), 3)
+    var_idx = df['variant_index'].to_numpy()
+    alt_idx = df['alt_index'].to_numpy()
+    coh_cols = {}
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for coh in cohs:
+            ac_coh = ac[coh]
+            total_counts = ac_coh.sum(axis=1)[var_idx]
+            alt_counts = ac_coh[var_idx, alt_idx]
+            coh_cols[f'count_{coh}'] = alt_counts
+            coh_cols[f'frq_{coh}'] = np.round(alt_counts / total_counts, 3)
+
+    df = pd.concat([df, pd.DataFrame(coh_cols, index=df.index)], axis=1)
     
     freq_df = df.set_index('label').filter(like='frq')
     
