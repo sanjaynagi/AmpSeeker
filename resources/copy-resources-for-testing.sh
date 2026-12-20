@@ -1,4 +1,5 @@
 #!/bin/bash
+set -euo pipefail
 
 # Create necessary directories
 mkdir -p tests/snakemake/resources/reference
@@ -7,9 +8,13 @@ mkdir -p tests/snakemake/config
 mkdir -p tests/snakemake/workflow/lib
 mkdir -p tests/snakemake/docs
 
-# Download and process reference genome with progress bar
-# The progress bar will be shown on stderr while the content goes to stdout for the pipe
-curl -L --progress-bar https://vectorbase.org/common/downloads/release-66/AgambiaePEST/fasta/data/VectorBase-66_AgambiaePEST_Genome.fasta | sed 's/AgamP4_//g' > tests/snakemake/resources/reference/AgamP4.fa
+# Download and process AgamP4 reference genome from Ensembl Metazoa
+# (VectorBase release-66 direct download URL now returns 404).
+# Strip header descriptions so contig IDs match the bundled AgamP4.12 GFF3.
+curl -fsSL https://ftp.ensemblgenomes.ebi.ac.uk/pub/metazoa/current/fasta/anopheles_gambiae/dna/Anopheles_gambiae.AgamP4.dna.toplevel.fa.gz \
+  | gunzip -c \
+  | sed 's/ .*//' \
+  > tests/snakemake/resources/reference/AgamP4.fa
 
 # Copy configuration files
 cp config/ag-vampir.bed tests/snakemake/config/ag-vampir.bed
