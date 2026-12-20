@@ -43,6 +43,7 @@ rule minimap2_align:
         idx=config["reference-fasta"] + ".mmi",
     output:
         bam="results/alignments/{sample}.bam",
+        bai="results/alignments/{sample}.bam.bai",
     log:
         align="logs/minimap2_align/{sample}.log",
         sort="logs/sort/{sample}.log",
@@ -54,7 +55,7 @@ rule minimap2_align:
     shell:
         """
         minimap2 -t {threads} -ax map-ont -R {params.rg} {input.idx} {input.reads} 2> {log.align} | \
-        samtools sort -@ {threads} -o {output.bam} 2> {log.sort}
+        samtools sort -@ {threads} --write-index -o {output.bam}##idx##{output.bai} 2> {log.sort}
         """
 
 
@@ -88,7 +89,8 @@ rule mpileup_call_targets:
         reference=config["reference-fasta"],
         ploidy_file="results/config/bcftools_ploidy.txt",
     output:
-        calls="results/vcfs/targets/{sample}.calls.vcf",
+        calls="results/vcfs/targets/{sample}.calls.vcf.gz",
+        tbi="results/vcfs/targets/{sample}.calls.vcf.gz.tbi",
     log:
         mpileup="logs/mpileup/targets/{sample}.log",
         call="logs/bcftools_call/targets/{sample}.log",
@@ -100,8 +102,9 @@ rule mpileup_call_targets:
         depth=2000,
     shell:
         """
-        bcftools mpileup -X ont-sup -Ov -f {params.ref} -R {params.regions} -a AD --max-depth {params.depth} {input.bam} 2> {log.mpileup} |
-        bcftools call -f GQ,GP -m --ploidy-file {input.ploidy_file} -Ov 2> {log.call} | bcftools sort -Ov -o {output.calls} 2> {log.call}
+        bcftools mpileup -X ont-sup -Ou -f {params.ref} -R {params.regions} -a AD --max-depth {params.depth} {input.bam} 2> {log.mpileup} |
+        bcftools call -f GQ,GP -m --ploidy-file {input.ploidy_file} -Oz -o {output.calls} 2> {log.call}
+        bcftools index -t {output.calls} 2>> {log.call}
         """
 
 
@@ -164,7 +167,8 @@ rule mask_clair3_gvcf:
     input:
         gvcf="results/vcfs/amplicons/{sample}.clair3.g.vcf.gz",
     output:
-        vcf="results/vcfs/amplicons/{sample}.calls.vcf",
+        vcf="results/vcfs/amplicons/{sample}.calls.vcf.gz",
+        tbi="results/vcfs/amplicons/{sample}.calls.vcf.gz.tbi",
     params:
         min_dp=config["min-genotype-depth"],
     conda:
@@ -173,6 +177,7 @@ rule mask_clair3_gvcf:
         "logs/clair3/amplicons/{sample}.mask.log",
     shell:
         """
-        bcftools +setGT {input.gvcf} -Ov -o {output.vcf} -- \
+        bcftools +setGT {input.gvcf} -Oz -o {output.vcf} -- \
             -t q -n . -i '(FMT/MIN_DP<{params.min_dp}) | (FMT/DP<{params.min_dp})' 2> {log}
+        bcftools index -t {output.vcf} 2>> {log}
         """
